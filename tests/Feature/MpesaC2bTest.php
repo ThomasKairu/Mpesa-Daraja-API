@@ -26,6 +26,8 @@ class MpesaC2bTest extends TestCase
             'mpesa.c2b_shortcode' => '600000',
             'mpesa.passkey' => 'test-passkey',
             'mpesa.callback_url' => 'https://example.test/api/payments/callbacks/stk',
+            'mpesa.c2b_validation_url' => null,
+            'mpesa.c2b_confirmation_url' => null,
             'mpesa.transaction_type' => 'CustomerPayBillOnline',
             'mpesa.timezone' => 'Africa/Nairobi',
         ]);
@@ -61,6 +63,38 @@ class MpesaC2bTest extends TestCase
             ->assertExactJson(['ResultCode' => 'C2B00016', 'ResultDesc' => 'Rejected']);
     }
 
+    public function test_validation_rejects_bad_field_formats(): void
+    {
+        $this->postJson('/api/payments/callbacks/c2b/validation', $this->payload(['TransTime' => '2026-12-24 12:00:00']))
+            ->assertOk()
+            ->assertExactJson(['ResultCode' => 'C2B00016', 'ResultDesc' => 'Rejected']);
+
+        $this->postJson('/api/payments/callbacks/c2b/validation', $this->payload(['TransTime' => '2026122412000']))
+            ->assertOk()
+            ->assertExactJson(['ResultCode' => 'C2B00016', 'ResultDesc' => 'Rejected']);
+
+        $this->postJson('/api/payments/callbacks/c2b/validation', $this->payload(['MSISDN' => ['254712345678']]))
+            ->assertOk()
+            ->assertExactJson(['ResultCode' => 'C2B00016', 'ResultDesc' => 'Rejected']);
+
+        $this->postJson('/api/payments/callbacks/c2b/validation', $this->payload(['MSISDN' => 254712345678]))
+            ->assertOk()
+            ->assertExactJson(['ResultCode' => 'C2B00016', 'ResultDesc' => 'Rejected']);
+    }
+
+    public function test_validation_accepts_masked_and_hashed_msisdn_values(): void
+    {
+        $this->postJson('/api/payments/callbacks/c2b/validation', $this->payload(['MSISDN' => '2547 ***** 126']))
+            ->assertOk()
+            ->assertExactJson(['ResultCode' => '0', 'ResultDesc' => 'Accepted']);
+
+        $this->postJson('/api/payments/callbacks/c2b/validation', $this->payload([
+            'MSISDN' => str_repeat('a', 64),
+        ]))
+            ->assertOk()
+            ->assertExactJson(['ResultCode' => '0', 'ResultDesc' => 'Accepted']);
+    }
+
     public function test_validation_rejects_a_shortcode_that_is_not_configured(): void
     {
         $this->postJson('/api/payments/callbacks/c2b/validation', $this->payload(['BusinessShortCode' => '999999']))
@@ -84,6 +118,49 @@ class MpesaC2bTest extends TestCase
         $this->assertSame(0, $transaction->result_code);
         $this->assertNull($transaction->checkout_request_id);
         $this->assertSame(1, Transaction::count());
+    }
+
+    public function test_confirmation_stores_a_masked_msisdn_as_received(): void
+    {
+        $this->postJson('/api/payments/callbacks/c2b/confirmation', $this->payload([
+            'TransID' => 'RGL9G5P8YM',
+            'MSISDN' => '2547 ***** 126',
+        ]))->assertOk()
+            ->assertExactJson(['ResultCode' => 0, 'ResultDesc' => 'Success']);
+
+        $transaction = Transaction::where('transaction_id', 'RGL9G5P8YM')->firstOrFail();
+
+        $this->assertSame('2547 ***** 126', $transaction->phone_number);
+        $this->assertSame('completed', $transaction->status);
+    }
+
+    public function test_confirmation_stores_a_hashed_msisdn_as_received(): void
+    {
+        $hashed = 'bbff37cea44ac0b2d964ee0dfb8d2df8513dc7ba1b36129a929fc3fbd6dd4af4';
+
+        $this->postJson('/api/payments/callbacks/c2b/confirmation', $this->payload([
+            'TransID' => 'RGL9G5P8YH',
+            'MSISDN' => $hashed,
+        ]))->assertOk()
+            ->assertExactJson(['ResultCode' => 0, 'ResultDesc' => 'Success']);
+
+        $transaction = Transaction::where('transaction_id', 'RGL9G5P8YH')->firstOrFail();
+
+        $this->assertSame($hashed, $transaction->phone_number);
+        $this->assertSame('completed', $transaction->status);
+    }
+
+    public function test_confirmation_rejects_bad_field_formats(): void
+    {
+        $this->postJson('/api/payments/callbacks/c2b/confirmation', $this->payload(['TransTime' => '2026-12-24 12:00:00']))
+            ->assertStatus(400)
+            ->assertJson(['ResultCode' => 1, 'ResultDesc' => 'Invalid confirmation payload.']);
+
+        $this->postJson('/api/payments/callbacks/c2b/confirmation', $this->payload(['MSISDN' => ['254712345678']]))
+            ->assertStatus(400)
+            ->assertJson(['ResultCode' => 1, 'ResultDesc' => 'Invalid confirmation payload.']);
+
+        $this->assertSame(0, Transaction::count());
     }
 
     public function test_duplicate_confirmation_does_not_create_or_change_the_record(): void
@@ -132,7 +209,7 @@ class MpesaC2bTest extends TestCase
                 'access_token' => 'test-token',
                 'expires_in' => 3599,
             ]),
-            'https://sandbox.safaricom.co.ke/mpesa/c2b/v1/registerurl' => Http::response([
+            'https://sandbox.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
                 'OriginatorCoversationID' => 'conv-1',
                 'ResponseCode' => '0',
                 'ResponseDescription' => 'Success',
@@ -144,7 +221,7 @@ class MpesaC2bTest extends TestCase
         $this->assertSame('0', $response['ResponseCode']);
 
         Http::assertSent(function ($request) {
-            if (! str_contains($request->url(), '/mpesa/c2b/v1/registerurl')) {
+            if (! str_contains($request->url(), '/mpesa/c2b/v2/registerurl')) {
                 return false;
             }
 
@@ -156,13 +233,39 @@ class MpesaC2bTest extends TestCase
         });
     }
 
+    public function test_register_c2b_url_uses_the_configured_callback_urls(): void
+    {
+        config([
+            'mpesa.c2b_validation_url' => 'https://public.example/hooks/c2b/validation',
+            'mpesa.c2b_confirmation_url' => 'https://public.example/hooks/c2b/confirmation',
+        ]);
+
+        Http::fake([
+            'https://sandbox.safaricom.co.ke/oauth/v1/generate*' => Http::response([
+                'access_token' => 'test-token',
+            ]),
+            'https://sandbox.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
+                'ResponseCode' => '0',
+                'ResponseDescription' => 'Success',
+            ]),
+        ]);
+
+        (new MpesaService())->registerC2bUrl();
+
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), '/mpesa/c2b/v2/registerurl')
+                && $request['ValidationURL'] === 'https://public.example/hooks/c2b/validation'
+                && $request['ConfirmationURL'] === 'https://public.example/hooks/c2b/confirmation';
+        });
+    }
+
     public function test_register_c2b_url_accepts_the_zero_padded_success_code(): void
     {
         Http::fake([
             'https://sandbox.safaricom.co.ke/oauth/v1/generate*' => Http::response([
                 'access_token' => 'test-token',
             ]),
-            'https://sandbox.safaricom.co.ke/mpesa/c2b/v1/registerurl' => Http::response([
+            'https://sandbox.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
                 'OriginatorCoversationID' => 'conv-1',
                 'ResponseCode' => '00000000',
                 'ResponseDescription' => 'Success',
@@ -195,7 +298,7 @@ class MpesaC2bTest extends TestCase
             'https://sandbox.safaricom.co.ke/oauth/v1/generate*' => Http::response([
                 'access_token' => 'test-token',
             ]),
-            'https://sandbox.safaricom.co.ke/mpesa/c2b/v1/registerurl' => Http::response([
+            'https://sandbox.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
                 'ResponseCode' => '1',
                 'ResponseDescription' => 'Request rejected',
             ]),
@@ -213,7 +316,7 @@ class MpesaC2bTest extends TestCase
             'https://sandbox.safaricom.co.ke/oauth/v1/generate*' => Http::response([
                 'access_token' => 'test-token',
             ]),
-            'https://sandbox.safaricom.co.ke/mpesa/c2b/v1/registerurl' => Http::response([
+            'https://sandbox.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
                 'OriginatorCoversationID' => 'conv-1',
                 'ResponseCode' => '0',
                 'ResponseDescription' => 'Success',
@@ -222,6 +325,8 @@ class MpesaC2bTest extends TestCase
 
         $this->artisan('mpesa:register-c2b')
             ->expectsOutput('C2B URLs registered.')
+            ->expectsOutput('ValidationURL: '.route('mpesa.c2b_validation'))
+            ->expectsOutput('ConfirmationURL: '.route('mpesa.c2b_confirmation'))
             ->assertExitCode(0);
     }
 

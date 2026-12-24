@@ -24,6 +24,10 @@ class MpesaService
 
     protected $callback_url;
 
+    protected $c2b_validation_url;
+
+    protected $c2b_confirmation_url;
+
     protected string $timezone;
 
     public function __construct()
@@ -38,6 +42,8 @@ class MpesaService
         $this->initiator_name = config('mpesa.initiator_name');
         $this->initiator_password = config('mpesa.initiator_password');
         $this->callback_url = config('mpesa.callback_url');
+        $this->c2b_validation_url = config('mpesa.c2b_validation_url');
+        $this->c2b_confirmation_url = config('mpesa.c2b_confirmation_url');
         $this->timezone = config('mpesa.timezone', 'Africa/Nairobi');
     }
 
@@ -127,7 +133,7 @@ class MpesaService
 
     public function registerC2bUrl(): array
     {
-        $url = $this->base_url.'/mpesa/c2b/v1/registerurl';
+        $url = $this->base_url.'/mpesa/c2b/v2/registerurl';
         $accessToken = $this->getAccessToken();
 
         $response = Http::withToken($accessToken)
@@ -136,8 +142,8 @@ class MpesaService
             ->post($url, [
                 'ShortCode' => config('mpesa.c2b_shortcode') ?: $this->shortcode,
                 'ResponseType' => 'Completed',
-                'ConfirmationURL' => route('mpesa.c2b_confirmation'),
-                'ValidationURL' => route('mpesa.c2b_validation'),
+                'ConfirmationURL' => $this->c2b_confirmation_url ?: route('mpesa.c2b_confirmation'),
+                'ValidationURL' => $this->c2b_validation_url ?: route('mpesa.c2b_validation'),
             ]);
 
         if ($response->failed()) {

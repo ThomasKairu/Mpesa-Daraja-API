@@ -10,6 +10,8 @@ return [
     'initiator_password' => env('MPESA_INITIATOR_PASSWORD'),
     'env' => env('MPESA_ENV', 'sandbox'),
     'callback_url' => env('MPESA_CALLBACK_URL'),
+    'c2b_validation_url' => env('MPESA_C2B_VALIDATION_URL'),
+    'c2b_confirmation_url' => env('MPESA_C2B_CONFIRMATION_URL'),
     'transaction_type' => env('MPESA_TRANSACTION_TYPE', 'CustomerPayBillOnline'),
     'timezone' => env('MPESA_TIMEZONE', 'Africa/Nairobi'),
 ];

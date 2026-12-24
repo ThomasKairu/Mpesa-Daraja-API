@@ -140,10 +140,13 @@ class MpesaController extends Controller
 
         $validator = Validator::make($payload, [
             'TransID' => ['required', 'string', 'max:191'],
-            'TransTime' => ['required', 'string'],
+            'TransactionType' => ['nullable', 'string', 'max:191'],
+            'BillRefNumber' => ['nullable', 'string', 'max:191'],
+            'TransTime' => ['required', 'string', 'regex:/^\d{14}$/'],
             'TransAmount' => ['required', 'numeric', 'gt:0'],
             'BusinessShortCode' => ['required'],
-            'MSISDN' => ['required'],
+            // C2B v1 sends a SHA-256 hash and v2 sends a masked number; do not require a full phone number.
+            'MSISDN' => ['required', 'string', 'max:191'],
         ]);
 
         if ($validator->fails()) {
@@ -198,10 +201,13 @@ class MpesaController extends Controller
 
         $validator = Validator::make($payload, [
             'TransID' => ['required', 'string', 'max:191'],
-            'TransTime' => ['required', 'string'],
+            'TransactionType' => ['nullable', 'string', 'max:191'],
+            'BillRefNumber' => ['nullable', 'string', 'max:191'],
+            'TransTime' => ['required', 'string', 'regex:/^\d{14}$/'],
             'TransAmount' => ['required', 'numeric', 'gt:0'],
             'BusinessShortCode' => ['required'],
-            'MSISDN' => ['required'],
+            // C2B v1 sends a SHA-256 hash and v2 sends a masked number; do not require a full phone number.
+            'MSISDN' => ['required', 'string', 'max:191'],
         ]);
 
         if ($validator->fails()) {
