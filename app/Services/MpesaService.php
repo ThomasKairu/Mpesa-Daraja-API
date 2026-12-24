@@ -134,7 +134,7 @@ class MpesaService
             ->acceptJson()
             ->timeout(30)
             ->post($url, [
-                'ShortCode' => $this->shortcode,
+                'ShortCode' => config('mpesa.c2b_shortcode') ?: $this->shortcode,
                 'ResponseType' => 'Completed',
                 'ConfirmationURL' => route('mpesa.c2b_confirmation'),
                 'ValidationURL' => route('mpesa.c2b_validation'),
@@ -147,7 +147,25 @@ class MpesaService
             );
         }
 
-        return $response->json() ?? [];
+        $data = $response->json();
+
+        if (! is_array($data)) {
+            throw new MpesaException('C2B URL registration response is not valid JSON.', 502);
+        }
+
+        $responseCode = $data['ResponseCode'] ?? null;
+
+        // Daraja returns "0" on some plans and "00000000" on others for the same success result.
+        if (! is_scalar($responseCode) || ! preg_match('/^0+$/', (string) $responseCode)) {
+            $description = $data['ResponseDescription'] ?? 'Unexpected response from Daraja.';
+
+            throw new MpesaException(
+                'C2B URL registration was not accepted: '.(is_string($description) ? $description : 'Unexpected response from Daraja.'),
+                502
+            );
+        }
+
+        return $data;
     }
 
     public function b2cPayment($amount, $phone, $remarks): array

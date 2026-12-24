@@ -24,3 +24,9 @@ Route::post('/payments/stk-push', [MpesaController::class, 'stkPush'])
 
 Route::post('/payments/callbacks/stk', [MpesaController::class, 'stkPushCallback'])
     ->name('mpesa.stk_callback');
+
+Route::post('/payments/callbacks/c2b/validation', [MpesaController::class, 'c2bValidation'])
+    ->name('mpesa.c2b_validation');
+
+Route::post('/payments/callbacks/c2b/confirmation', [MpesaController::class, 'c2bConfirmation'])
+    ->name('mpesa.c2b_confirmation');

@@ -129,18 +129,104 @@ class MpesaController extends Controller
         return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Accepted']);
     }
 
-    public function c2bConfirmation(Request $request)
+    private function c2bShortcode(): string
     {
-        Log::info('C2B Confirmation received.');
-
-        return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Accepted']);
+        return (string) (config('mpesa.c2b_shortcode') ?: config('mpesa.shortcode'));
     }
 
-    public function c2bValidation(Request $request)
+    public function c2bConfirmation(Request $request): JsonResponse
     {
-        Log::info('C2B Validation received.');
+        $payload = $request->all();
 
-        return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Accepted']);
+        $validator = Validator::make($payload, [
+            'TransID' => ['required', 'string', 'max:191'],
+            'TransTime' => ['required', 'string'],
+            'TransAmount' => ['required', 'numeric', 'gt:0'],
+            'BusinessShortCode' => ['required'],
+            'MSISDN' => ['required'],
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'ResultCode' => 1,
+                'ResultDesc' => 'Invalid confirmation payload.',
+            ], 400);
+        }
+
+        if ((string) $payload['BusinessShortCode'] !== (string) $this->c2bShortcode()) {
+            Log::warning('C2B confirmation shortcode did not match.', [
+                'trans_id' => $payload['TransID'],
+            ]);
+
+            return response()->json([
+                'ResultCode' => 1,
+                'ResultDesc' => 'Unexpected shortcode.',
+            ], 400);
+        }
+
+        $transId = $payload['TransID'];
+
+        $existing = Transaction::where('transaction_id', $transId)
+            ->orWhere('mpesa_receipt_number', $transId)
+            ->first();
+
+        // A retried confirmation must not create a duplicate or change the recorded payment.
+        if ($existing) {
+            return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Success']);
+        }
+
+        Transaction::create([
+            'transaction_id' => $transId,
+            'mpesa_receipt_number' => $transId,
+            'status' => 'completed',
+            'amount' => $payload['TransAmount'],
+            'phone_number' => (string) $payload['MSISDN'],
+            'result_code' => 0,
+            'result_desc' => 'Success',
+        ]);
+
+        Log::info('C2B confirmation processed.', [
+            'trans_id' => $transId,
+        ]);
+
+        return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Success']);
+    }
+
+    public function c2bValidation(Request $request): JsonResponse
+    {
+        $payload = $request->all();
+
+        $validator = Validator::make($payload, [
+            'TransID' => ['required', 'string', 'max:191'],
+            'TransTime' => ['required', 'string'],
+            'TransAmount' => ['required', 'numeric', 'gt:0'],
+            'BusinessShortCode' => ['required'],
+            'MSISDN' => ['required'],
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'ResultCode' => 'C2B00016',
+                'ResultDesc' => 'Rejected',
+            ]);
+        }
+
+        if ((string) $payload['BusinessShortCode'] !== (string) $this->c2bShortcode()) {
+            Log::warning('C2B validation shortcode did not match.', [
+                'trans_id' => $payload['TransID'],
+            ]);
+
+            return response()->json([
+                'ResultCode' => 'C2B00015',
+                'ResultDesc' => 'Rejected',
+            ]);
+        }
+
+        Log::info('C2B validation accepted.', [
+            'trans_id' => $payload['TransID'],
+        ]);
+
+        return response()->json(['ResultCode' => '0', 'ResultDesc' => 'Accepted']);
     }
 
     public function b2cResult(Request $request)
