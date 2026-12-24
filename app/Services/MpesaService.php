@@ -99,7 +99,30 @@ class MpesaService
             );
         }
 
-        return $response->json() ?? [];
+        $data = $response->json();
+
+        if (! is_array($data)) {
+            throw new MpesaException('STK Push response is not valid JSON.', 502);
+        }
+
+        $responseCode = $data['ResponseCode'] ?? null;
+
+        if ((string) $responseCode !== '0') {
+            $description = $data['ResponseDescription'] ?? 'Unexpected response from Daraja.';
+
+            throw new MpesaException(
+                'STK Push request was not accepted: '.(is_string($description) ? $description : 'Unexpected response from Daraja.'),
+                502
+            );
+        }
+
+        $checkoutRequestId = $data['CheckoutRequestID'] ?? null;
+
+        if (! is_string($checkoutRequestId) || trim($checkoutRequestId) === '') {
+            throw new MpesaException('STK Push response is missing CheckoutRequestID.', 502);
+        }
+
+        return $data;
     }
 
     public function registerC2bUrl(): array

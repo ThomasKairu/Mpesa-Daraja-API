@@ -38,6 +38,15 @@ class MpesaController extends Controller
             ], 502);
         }
 
+        Transaction::create([
+            'transaction_id' => $response['CheckoutRequestID'],
+            'merchant_request_id' => $response['MerchantRequestID'] ?? null,
+            'checkout_request_id' => $response['CheckoutRequestID'],
+            'status' => 'pending',
+            'amount' => $validated['amount'],
+            'phone_number' => $validated['phone'],
+        ]);
+
         return response()->json($response);
     }
 
@@ -72,8 +81,20 @@ class MpesaController extends Controller
 
         $existing = Transaction::where('checkout_request_id', $checkoutRequestId)->first();
 
+        // A callback must match a pending transaction created by this application.
+        if (! $existing) {
+            Log::warning('STK Push callback did not match a transaction.', [
+                'checkout_request_id' => $checkoutRequestId,
+            ]);
+
+            return response()->json([
+                'ResultCode' => 1,
+                'ResultDesc' => 'Transaction not found.',
+            ], 404);
+        }
+
         // A retried callback must not change a result that was already recorded.
-        if ($existing && in_array($existing->status, ['completed', 'failed'], true)) {
+        if (in_array($existing->status, ['completed', 'failed'], true)) {
             return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Accepted']);
         }
 
@@ -88,21 +109,17 @@ class MpesaController extends Controller
             }
         }
 
-        Transaction::updateOrCreate(
-            ['checkout_request_id' => $checkoutRequestId],
-            [
-                'transaction_id' => $checkoutRequestId,
-                'merchant_request_id' => $callback['MerchantRequestID'],
-                'mpesa_receipt_number' => $successful ? ($metadata['MpesaReceiptNumber'] ?? null) : null,
-                'status' => $successful ? 'completed' : 'failed',
-                'amount' => $metadata['Amount'] ?? $existing->amount ?? 0,
-                'phone_number' => isset($metadata['PhoneNumber'])
-                    ? (string) $metadata['PhoneNumber']
-                    : ($existing->phone_number ?? ''),
-                'result_code' => $resultCode,
-                'result_desc' => $callback['ResultDesc'],
-            ]
-        );
+        $existing->update([
+            'merchant_request_id' => $callback['MerchantRequestID'],
+            'mpesa_receipt_number' => $successful ? ($metadata['MpesaReceiptNumber'] ?? null) : null,
+            'status' => $successful ? 'completed' : 'failed',
+            'amount' => $metadata['Amount'] ?? $existing->amount,
+            'phone_number' => isset($metadata['PhoneNumber'])
+                ? (string) $metadata['PhoneNumber']
+                : $existing->phone_number,
+            'result_code' => $resultCode,
+            'result_desc' => $callback['ResultDesc'],
+        ]);
 
         Log::info('STK Push callback processed.', [
             'checkout_request_id' => $checkoutRequestId,

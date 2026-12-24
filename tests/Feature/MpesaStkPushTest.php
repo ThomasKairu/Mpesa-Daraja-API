@@ -95,6 +95,15 @@ class MpesaStkPushTest extends TestCase
         $response->assertOk()
             ->assertJson(['CheckoutRequestID' => 'checkout-1']);
 
+        $transaction = Transaction::where('checkout_request_id', 'checkout-1')->firstOrFail();
+
+        $this->assertSame('pending', $transaction->status);
+        $this->assertSame('checkout-1', $transaction->transaction_id);
+        $this->assertSame('merchant-1', $transaction->merchant_request_id);
+        $this->assertSame('1500.00', $transaction->amount);
+        $this->assertSame('254712345678', $transaction->phone_number);
+        $this->assertNull($transaction->mpesa_receipt_number);
+
         Http::assertSent(function ($request) {
             if (! str_contains($request->url(), '/mpesa/stkpush/v1/processrequest')) {
                 return false;
@@ -162,6 +171,59 @@ class MpesaStkPushTest extends TestCase
             ->assertJson(['error' => 'STK Push request failed (HTTP 400): Bad Request - Invalid Amount']);
     }
 
+    public function test_stk_push_returns_502_when_daraja_response_code_is_not_zero(): void
+    {
+        Http::fake([
+            'https://sandbox.safaricom.co.ke/oauth/v1/generate*' => Http::response([
+                'access_token' => 'test-token',
+            ]),
+            'https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest' => Http::response([
+                'MerchantRequestID' => 'merchant-1',
+                'CheckoutRequestID' => 'checkout-1',
+                'ResponseCode' => '1',
+                'ResponseDescription' => 'Request rejected',
+            ]),
+        ]);
+
+        $response = $this->postJson('/api/payments/stk-push', [
+            'amount' => 100,
+            'phone' => '254712345678',
+            'account_reference' => 'INV-004',
+            'transaction_desc' => 'Payment',
+        ]);
+
+        $response->assertStatus(502)
+            ->assertJson(['error' => 'STK Push request was not accepted: Request rejected']);
+
+        $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_stk_push_returns_502_when_checkout_request_id_is_missing(): void
+    {
+        Http::fake([
+            'https://sandbox.safaricom.co.ke/oauth/v1/generate*' => Http::response([
+                'access_token' => 'test-token',
+            ]),
+            'https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest' => Http::response([
+                'MerchantRequestID' => 'merchant-1',
+                'ResponseCode' => '0',
+                'ResponseDescription' => 'Success. Request accepted for processing',
+            ]),
+        ]);
+
+        $response = $this->postJson('/api/payments/stk-push', [
+            'amount' => 100,
+            'phone' => '254712345678',
+            'account_reference' => 'INV-005',
+            'transaction_desc' => 'Payment',
+        ]);
+
+        $response->assertStatus(502)
+            ->assertJson(['error' => 'STK Push response is missing CheckoutRequestID.']);
+
+        $this->assertSame(0, Transaction::count());
+    }
+
     public function test_service_uses_the_production_base_url_for_production_env(): void
     {
         config(['mpesa.env' => 'production']);
@@ -181,8 +243,12 @@ class MpesaStkPushTest extends TestCase
         ));
     }
 
-    public function test_successful_callback_stores_the_payment_result(): void
+    public function test_successful_callback_completes_the_pending_transaction(): void
     {
+        $transaction = $this->pendingTransaction();
+
+        $this->assertSame('pending', $transaction->status);
+
         $response = $this->postJson('/api/payments/callbacks/stk', $this->callbackPayload([
             'ResultCode' => 0,
             'ResultDesc' => 'The process has been successfully completed.',
@@ -206,10 +272,13 @@ class MpesaStkPushTest extends TestCase
         $this->assertSame('1500.00', $transaction->amount);
         $this->assertSame('254712345678', $transaction->phone_number);
         $this->assertSame(0, $transaction->result_code);
+        $this->assertSame(1, Transaction::count());
     }
 
-    public function test_cancelled_callback_records_a_failed_result_without_a_receipt(): void
+    public function test_cancelled_callback_fails_the_pending_transaction_and_keeps_its_details(): void
     {
+        $this->pendingTransaction();
+
         $response = $this->postJson('/api/payments/callbacks/stk', $this->callbackPayload([
             'ResultCode' => 1032,
             'ResultDesc' => 'Request cancelled by user',
@@ -221,7 +290,29 @@ class MpesaStkPushTest extends TestCase
 
         $this->assertSame('failed', $transaction->status);
         $this->assertNull($transaction->mpesa_receipt_number);
+        $this->assertSame('1500.00', $transaction->amount);
+        $this->assertSame('254712345678', $transaction->phone_number);
         $this->assertSame(1032, $transaction->result_code);
+        $this->assertSame('Request cancelled by user', $transaction->result_desc);
+        $this->assertSame(1, Transaction::count());
+    }
+
+    public function test_unmatched_callback_is_rejected_and_does_not_create_a_transaction(): void
+    {
+        $pending = $this->pendingTransaction();
+
+        $response = $this->postJson('/api/payments/callbacks/stk', $this->callbackPayload([
+            'CheckoutRequestID' => 'checkout-unknown',
+            'ResultCode' => 0,
+            'ResultDesc' => 'The process has been successfully completed.',
+        ]));
+
+        $response->assertStatus(404)
+            ->assertJson(['ResultCode' => 1, 'ResultDesc' => 'Transaction not found.']);
+
+        $this->assertSame(1, Transaction::count());
+        $this->assertSame('pending', $pending->fresh()->status);
+        $this->assertNull(Transaction::where('checkout_request_id', 'checkout-unknown')->first());
     }
 
     public function test_malformed_callback_is_rejected(): void
@@ -244,6 +335,8 @@ class MpesaStkPushTest extends TestCase
 
     public function test_duplicate_callback_does_not_create_or_change_the_record(): void
     {
+        $this->pendingTransaction();
+
         $this->postJson('/api/payments/callbacks/stk', $this->callbackPayload([
             'ResultCode' => 0,
             'ResultDesc' => 'The process has been successfully completed.',
@@ -268,6 +361,18 @@ class MpesaStkPushTest extends TestCase
 
         $this->assertSame('completed', $transaction->status);
         $this->assertSame('SGH7ABC123', $transaction->mpesa_receipt_number);
+    }
+
+    private function pendingTransaction(array $overrides = []): Transaction
+    {
+        return Transaction::create(array_merge([
+            'transaction_id' => 'checkout-1',
+            'merchant_request_id' => 'merchant-1',
+            'checkout_request_id' => 'checkout-1',
+            'status' => 'pending',
+            'amount' => 1500,
+            'phone_number' => '254712345678',
+        ], $overrides));
     }
 
     private function callbackPayload(array $overrides = []): array

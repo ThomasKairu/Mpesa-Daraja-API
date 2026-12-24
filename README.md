@@ -99,18 +99,21 @@ Validation rules:
 - `account_reference`: required, maximum 12 characters
 - `transaction_desc`: required, maximum 13 characters
 
-If Daraja authentication or the STK Push request fails, the endpoint returns HTTP 502 with an `error` message. If input validation fails, it returns HTTP 422.
+If Daraja authentication or the STK Push request fails, the endpoint returns HTTP 502 with an `error` message. If input validation fails, it returns HTTP 422. The response from Daraja must have `ResponseCode` equal to `0` and a non-empty `CheckoutRequestID`; otherwise the endpoint returns HTTP 502.
+
+After Daraja accepts the request, the endpoint saves a `pending` transaction with the returned `CheckoutRequestID`, `MerchantRequestID`, amount, and phone number.
 
 ## Callback handling
 
 `POST /api/payments/callbacks/stk` reads `Body.stkCallback` and:
 
 1. Rejects payloads without `MerchantRequestID`, `CheckoutRequestID`, `ResultCode`, or `ResultDesc` with HTTP 400.
-2. Treats `ResultCode: 0` as success and extracts `MpesaReceiptNumber`, `Amount`, `PhoneNumber`, and `TransactionDate` from `CallbackMetadata.Item`.
-3. Records other result codes as failed without a receipt.
-4. Stores results in the `transactions` table, keyed on `CheckoutRequestID`.
-5. Keeps the first final result if Safaricom retries the callback.
-6. Logs only safe identifiers and the result code, not the full payload or customer data.
+2. Rejects callbacks that do not match an existing transaction with HTTP 404. It does not create a new record.
+3. Treats `ResultCode: 0` as success and extracts `MpesaReceiptNumber`, `Amount`, `PhoneNumber`, and `TransactionDate` from `CallbackMetadata.Item`.
+4. Records other result codes as failed without a receipt. If the callback has no amount or phone number, the pending record keeps its original values.
+5. Updates only the matching record in the `transactions` table, keyed on `CheckoutRequestID`.
+6. Keeps the first final result if Safaricom retries the callback.
+7. Logs only safe identifiers and the result code, not the full payload or customer data.
 
 The callback route is public and does not use CSRF protection, because Safaricom calls it directly.
 
@@ -122,7 +125,7 @@ Tests use an isolated in-memory SQLite database.
 php artisan test
 ```
 
-Daraja-specific tests are in `tests/Feature/MpesaStkPushTest.php`. They cover route registration, input validation, access-token failure, STK Push request construction and timestamp, API error handling, sandbox and production base URLs, and successful, cancelled, malformed, and duplicate callbacks.
+Daraja-specific tests are in `tests/Feature/MpesaStkPushTest.php`. They cover route registration, input validation, access-token failure, STK Push request construction and timestamp, API error handling, response-body validation, sandbox and production base URLs, the pending → completed/failed lifecycle, unmatched callbacks, and successful, cancelled, malformed, and duplicate callbacks.
 
 ## Production notes
 
