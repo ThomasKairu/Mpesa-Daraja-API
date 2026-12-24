@@ -9,4 +9,6 @@ return [
     'initiator_password' => env('MPESA_INITIATOR_PASSWORD'),
     'env' => env('MPESA_ENV', 'sandbox'),
     'callback_url' => env('MPESA_CALLBACK_URL'),
+    'transaction_type' => env('MPESA_TRANSACTION_TYPE', 'CustomerPayBillOnline'),
+    'timezone' => env('MPESA_TIMEZONE', 'Africa/Nairobi'),
 ];

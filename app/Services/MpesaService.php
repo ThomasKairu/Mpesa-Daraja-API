@@ -2,18 +2,29 @@
 
 namespace App\Services;
 
+use App\Exceptions\MpesaException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 
 class MpesaService
 {
-    protected $base_url;
+    protected string $base_url;
+
     protected $consumer_key;
+
     protected $consumer_secret;
+
     protected $shortcode;
+
     protected $passkey;
+
     protected $initiator_name;
+
     protected $initiator_password;
+
     protected $callback_url;
+
+    protected string $timezone;
 
     public function __construct()
     {
@@ -27,107 +38,194 @@ class MpesaService
         $this->initiator_name = config('mpesa.initiator_name');
         $this->initiator_password = config('mpesa.initiator_password');
         $this->callback_url = config('mpesa.callback_url');
+        $this->timezone = config('mpesa.timezone', 'Africa/Nairobi');
     }
 
-    public function getAccessToken()
+    public function getAccessToken(): string
     {
-        $url = $this->base_url . '/oauth/v1/generate?grant_type=client_credentials';
+        $url = $this->base_url.'/oauth/v1/generate?grant_type=client_credentials';
+
         $response = Http::withBasicAuth($this->consumer_key, $this->consumer_secret)
+            ->acceptJson()
+            ->timeout(30)
             ->get($url);
 
-        return $response->json()['access_token'];
+        if ($response->failed()) {
+            throw new MpesaException(
+                'Could not get a M-PESA access token (HTTP '.$response->status().').',
+                $response->status()
+            );
+        }
+
+        $token = $response->json('access_token');
+
+        if (! is_string($token) || $token === '') {
+            throw new MpesaException('M-PESA access token is missing from the response.');
+        }
+
+        return $token;
     }
 
-    public function stkPush($amount, $phone, $accountReference, $transactionDesc)
+    public function stkPush($amount, $phone, $accountReference, $transactionDesc): array
     {
-        $url = $this->base_url . '/mpesa/stkpush/v1/processrequest';
-        $timestamp = now()->format('YmdHis');
-        $password = base64_encode($this->shortcode . $this->passkey . $timestamp);
+        $url = $this->base_url.'/mpesa/stkpush/v1/processrequest';
+        $timestamp = now($this->timezone)->format('YmdHis');
+        $password = base64_encode($this->shortcode.$this->passkey.$timestamp);
         $accessToken = $this->getAccessToken();
 
-        $response = Http::withToken($accessToken)->post($url, [
-            "BusinessShortCode" => $this->shortcode,
-            "Password" => $password,
-            "Timestamp" => $timestamp,
-            "TransactionType" => "CustomerPayBillOnline",
-            "Amount" => $amount,
-            "PartyA" => $phone,
-            "PartyB" => $this->shortcode,
-            "PhoneNumber" => $phone,
-            "CallBackURL" => route('mpesa.stk_callback'),
-            "AccountReference" => $accountReference,
-            "TransactionDesc" => $transactionDesc
-        ]);
+        $callbackUrl = $this->callback_url ?: route('mpesa.stk_callback');
 
-        return $response->json();
+        $response = Http::withToken($accessToken)
+            ->acceptJson()
+            ->timeout(30)
+            ->post($url, [
+                'BusinessShortCode' => $this->shortcode,
+                'Password' => $password,
+                'Timestamp' => $timestamp,
+                'TransactionType' => config('mpesa.transaction_type', 'CustomerPayBillOnline'),
+                'Amount' => (int) $amount,
+                'PartyA' => $phone,
+                'PartyB' => $this->shortcode,
+                'PhoneNumber' => $phone,
+                'CallBackURL' => $callbackUrl,
+                'AccountReference' => $accountReference,
+                'TransactionDesc' => $transactionDesc,
+            ]);
+
+        if ($response->failed()) {
+            throw new MpesaException(
+                'STK Push request failed (HTTP '.$response->status().'): '.$this->errorMessage($response),
+                $response->status()
+            );
+        }
+
+        return $response->json() ?? [];
     }
 
-    public function registerC2bUrl()
+    public function registerC2bUrl(): array
     {
-        $url = $this->base_url . '/mpesa/c2b/v1/registerurl';
+        $url = $this->base_url.'/mpesa/c2b/v1/registerurl';
         $accessToken = $this->getAccessToken();
 
-        $response = Http::withToken($accessToken)->post($url, [
-            "ShortCode" => $this->shortcode,
-            "ResponseType" => "Completed",
-            "ConfirmationURL" => route('mpesa.c2b_confirmation'),
-            "ValidationURL" => route('mpesa.c2b_validation'),
-        ]);
+        $response = Http::withToken($accessToken)
+            ->acceptJson()
+            ->timeout(30)
+            ->post($url, [
+                'ShortCode' => $this->shortcode,
+                'ResponseType' => 'Completed',
+                'ConfirmationURL' => route('mpesa.c2b_confirmation'),
+                'ValidationURL' => route('mpesa.c2b_validation'),
+            ]);
 
-        return $response->json();
+        if ($response->failed()) {
+            throw new MpesaException(
+                'C2B URL registration failed (HTTP '.$response->status().'): '.$this->errorMessage($response),
+                $response->status()
+            );
+        }
+
+        return $response->json() ?? [];
     }
 
-    public function b2cPayment($amount, $phone, $remarks)
+    public function b2cPayment($amount, $phone, $remarks): array
     {
-        $url = $this->base_url . '/mpesa/b2c/v1/paymentrequest';
+        $url = $this->base_url.'/mpesa/b2c/v1/paymentrequest';
         $accessToken = $this->getAccessToken();
 
         $securityCredential = $this->getSecurityCredential();
 
-        $response = Http::withToken($accessToken)->post($url, [
-            "InitiatorName" => $this->initiator_name,
-            "SecurityCredential" => $securityCredential,
-            "CommandID" => "BusinessPayment",
-            "Amount" => $amount,
-            "PartyA" => $this->shortcode,
-            "PartyB" => $phone,
-            "Remarks" => $remarks,
-            "QueueTimeOutURL" => route('mpesa.b2c_timeout'),
-            "ResultURL" => route('mpesa.b2c_result'),
-            "Occasion" => ""
-        ]);
+        $response = Http::withToken($accessToken)
+            ->acceptJson()
+            ->timeout(30)
+            ->post($url, [
+                'InitiatorName' => $this->initiator_name,
+                'SecurityCredential' => $securityCredential,
+                'CommandID' => 'BusinessPayment',
+                'Amount' => (int) $amount,
+                'PartyA' => $this->shortcode,
+                'PartyB' => $phone,
+                'Remarks' => $remarks,
+                'QueueTimeOutURL' => route('mpesa.b2c_timeout'),
+                'ResultURL' => route('mpesa.b2c_result'),
+                'Occasion' => '',
+            ]);
 
-        return $response->json();
+        if ($response->failed()) {
+            throw new MpesaException(
+                'B2C request failed (HTTP '.$response->status().'): '.$this->errorMessage($response),
+                $response->status()
+            );
+        }
+
+        return $response->json() ?? [];
     }
 
-    public function getSecurityCredential()
+    public function getSecurityCredential(): string
     {
         $publicKey = storage_path('app/public/mpesa_public_cert.cer');
 
-        openssl_public_encrypt($this->initiator_password, $encrypted, file_get_contents($publicKey), OPENSSL_PKCS1_PADDING);
+        if (! is_file($publicKey)) {
+            throw new MpesaException('M-PESA public certificate is missing.');
+        }
+
+        $encrypted = '';
+        $success = openssl_public_encrypt(
+            (string) $this->initiator_password,
+            $encrypted,
+            file_get_contents($publicKey),
+            OPENSSL_PKCS1_PADDING
+        );
+
+        if (! $success) {
+            throw new MpesaException('Could not encrypt the M-PESA security credential.');
+        }
 
         return base64_encode($encrypted);
     }
 
-    public function transactionStatus($transactionId)
+    public function transactionStatus($transactionId): array
     {
-        $url = $this->base_url . '/mpesa/transactionstatus/v1/query';
+        $url = $this->base_url.'/mpesa/transactionstatus/v1/query';
         $accessToken = $this->getAccessToken();
         $securityCredential = $this->getSecurityCredential();
 
-        $response = Http::withToken($accessToken)->post($url, [
-            "Initiator" => $this->initiator_name,
-            "SecurityCredential" => $securityCredential,
-            "CommandID" => "TransactionStatusQuery",
-            "TransactionID" => $transactionId,
-            "PartyA" => $this->shortcode,
-            "IdentifierType" => 4, // 4 for shortcode
-            "ResultURL" => route('mpesa.transaction_status_result'),
-            "QueueTimeOutURL" => route('mpesa.transaction_status_timeout'),
-            "Remarks" => "Transaction Status Query",
-            "Occasion" => ""
-        ]);
+        $response = Http::withToken($accessToken)
+            ->acceptJson()
+            ->timeout(30)
+            ->post($url, [
+                'Initiator' => $this->initiator_name,
+                'SecurityCredential' => $securityCredential,
+                'CommandID' => 'TransactionStatusQuery',
+                'TransactionID' => $transactionId,
+                'PartyA' => $this->shortcode,
+                'IdentifierType' => 4,
+                'ResultURL' => route('mpesa.transaction_status_result'),
+                'QueueTimeOutURL' => route('mpesa.transaction_status_timeout'),
+                'Remarks' => 'Transaction Status Query',
+                'Occasion' => '',
+            ]);
 
-        return $response->json();
+        if ($response->failed()) {
+            throw new MpesaException(
+                'Transaction status request failed (HTTP '.$response->status().'): '.$this->errorMessage($response),
+                $response->status()
+            );
+        }
+
+        return $response->json() ?? [];
+    }
+
+    private function errorMessage(Response $response): string
+    {
+        $message = $response->json('errorMessage')
+            ?? $response->json('ResponseDescription')
+            ?? $response->json('ResultDesc')
+            ?? $response->json('error');
+
+        if (is_string($message) && $message !== '') {
+            return $message;
+        }
+
+        return 'Unexpected response from Daraja.';
     }
 }

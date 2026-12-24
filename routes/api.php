@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\MpesaController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -17,3 +18,9 @@ use Illuminate\Support\Facades\Route;
 Route::middleware('auth:sanctum')->get('/user', function (Request $request) {
     return $request->user();
 });
+
+Route::post('/payments/stk-push', [MpesaController::class, 'stkPush'])
+    ->name('mpesa.stk_push');
+
+Route::post('/payments/callbacks/stk', [MpesaController::class, 'stkPushCallback'])
+    ->name('mpesa.stk_callback');
